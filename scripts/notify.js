@@ -1,9 +1,9 @@
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://edzryurrokvreosddqbz.supabase.co';
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_KEY;
+const SUPABASE_URL = process.env.SUPABASE_URL;
+const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const BOT_TOKEN = process.env.TG_BOT_TOKEN;
-const ADMIN_CHAT_ID = process.env.TG_CHAT_ID || process.env.ADMIN_CHAT_ID;
+const CHAT_ID = process.env.TG_CHAT_ID;
 
-function getKyivDateStr() {
+function getKyivDate() {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Europe/Kyiv',
     year: 'numeric',
@@ -12,8 +12,7 @@ function getKyivDateStr() {
   }).format(new Date());
 }
 
-async function sendTelegram(chatId, text) {
-  if (!chatId) return;
+async function sendMessage(chatId, text) {
   const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -22,15 +21,27 @@ async function sendTelegram(chatId, text) {
       text
     })
   });
+
   const data = await res.json();
   if (!data.ok) {
-    throw new Error(`Telegram send error (${chatId}): ${JSON.stringify(data)}`);
+    throw new Error(`Telegram API error: ${JSON.stringify(data)}`);
   }
 }
 
+async function fetchJson(url, headers) {
+  const res = await fetch(url, { headers });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`Request failed (${res.status}) for ${url}: ${body}`);
+  }
+  return res.json();
+}
+
 async function main() {
-  if (!SUPABASE_URL || !SUPABASE_KEY || !BOT_TOKEN) {
-    throw new Error('Missing required secrets: SUPABASE_URL, SUPABASE_SERVICE_KEY, or TG_BOT_TOKEN');
+  if (!SUPABASE_URL || !SUPABASE_KEY || !BOT_TOKEN || !CHAT_ID) {
+    throw new Error(
+      'Missing secrets. Required: SUPABASE_URL, SUPABASE_SERVICE_KEY, TG_BOT_TOKEN, TG_CHAT_ID'
+    );
   }
 
   const headers = {
@@ -39,71 +50,43 @@ async function main() {
     'Content-Type': 'application/json'
   };
 
-  const todayStr = getKyivDateStr();
+  const today = getKyivDate();
 
-  const [rentalsRes, clientsRes, scootersRes] = await Promise.all([
-    fetch(`${SUPABASE_URL}/rest/v1/rentals?select=*`, { headers }),
-    fetch(`${SUPABASE_URL}/rest/v1/clients?select=*`, { headers }),
-    fetch(`${SUPABASE_URL}/rest/v1/scooters?select=*`, { headers })
+  const [rentals, clients, scooters] = await Promise.all([
+    fetchJson(`${SUPABASE_URL}/rest/v1/rentals?select=*`, headers),
+    fetchJson(`${SUPABASE_URL}/rest/v1/clients?select=*`, headers),
+    fetchJson(`${SUPABASE_URL}/rest/v1/scooters?select=*`, headers)
   ]);
 
-  if (!rentalsRes.ok) {
-    throw new Error(`Failed to fetch rentals: ${rentalsRes.status} ${await rentalsRes.text()}`);
-  }
-  if (!clientsRes.ok) {
-    throw new Error(`Failed to fetch clients: ${clientsRes.status} ${await clientsRes.text()}`);
-  }
-  if (!scootersRes.ok) {
-    throw new Error(`Failed to fetch scooters: ${scootersRes.status} ${await scootersRes.text()}`);
-  }
-
-  const rentals = await rentalsRes.json();
-  const clients = await clientsRes.json();
-  const scooters = await scootersRes.json();
-
-  // Беремо активні оренди з оплатою саме СЬОГОДНІ
-  const todayRentals = rentals.filter((r) => {
-    const isActive = !r.status || r.status === 'active';
-    return isActive && r.next_payment_date === todayStr;
+  const dueToday = rentals.filter((r) => {
+    const active = !r.status || r.status === 'active';
+    return active && r.next_payment_date === today;
   });
 
-  console.log(`Kyiv today: ${todayStr}. Payments due today: ${todayRentals.length}`);
+  console.log(`Date (Kyiv): ${today}. Due today: ${dueToday.length}`);
 
-  if (todayRentals.length === 0) {
-    console.log('No payments due today. Nothing to send.');
+  if (dueToday.length === 0) {
+    console.log('No payments due today.');
     return;
   }
 
-  const summaryLines = [];
-
-  for (const r of todayRentals) {
+  const lines = dueToday.map((r) => {
     const client = clients.find((c) => c.id === r.client_id);
     const scooter = scooters.find((s) => s.id === r.scooter_id);
 
     const clientName = client?.name || 'Клієнт';
-    const scooterLabel = scooter ? `${scooter.code || ''} ${scooter.model || ''}`.trim() : 'Скутер';
+    const scooterInfo = scooter
+      ? `${scooter.code || ''} ${scooter.model || ''}`.trim()
+      : 'Скутер';
     const amount = Number(r.amount || 0);
 
-    const clientText =
-      `Нагадування про оплату оренди на сьогодні (${todayStr}):\n` +
-      `Транспорт: ${scooterLabel}\n` +
-      `Сума до сплати: ${amount} грн`;
+    return `• ${clientName} — ${scooterInfo} — ${amount} грн`;
+  });
 
-    if (client?.tg_chat_id) {
-      await sendTelegram(client.tg_chat_id, clientText);
-    }
+  const message = `Оплати на сьогодні (${today}):\n` + lines.join('\n');
+  await sendMessage(CHAT_ID, message);
 
-    summaryLines.push(`• ${clientName} — ${scooterLabel} — ${amount} грн`);
-  }
-
-  if (ADMIN_CHAT_ID) {
-    await sendTelegram(
-      ADMIN_CHAT_ID,
-      `Оплати на сьогодні (${todayStr}):\n` + summaryLines.join('\n')
-    );
-  }
-
-  console.log('Reminders sent successfully.');
+  console.log('Notification sent successfully.');
 }
 
 main().catch((err) => {
