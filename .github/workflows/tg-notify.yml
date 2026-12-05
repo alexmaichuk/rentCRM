@@ -2,8 +2,8 @@ name: Telegram Payment Reminders
 
 on:
   schedule:
-    - cron: '55 16 * * *' # 13:00 за Києвом (зимовий час)
-    - cron: '0 17 * * *' # 17:00 за Києвом (зимовий час)
+    - cron: '0 7 * * *'   # 09:00 за Києвом (зимовий час UTC+2)
+    - cron: '0 11 * * *'  # 13:00 за Києвом (зимовий час UTC+2)
   workflow_dispatch:
 
 jobs:
@@ -21,7 +21,7 @@ jobs:
       - name: Run reminder script
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: node scripts/notify.js
