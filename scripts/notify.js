@@ -1,92 +1,112 @@
-const SUPABASE_URL = process.env.SUPABASE_URL;
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
-const BOT_TOKEN = process.env.TG_BOT_TOKEN;
-const CHAT_ID = process.env.TG_CHAT_ID;
+const SUPABASE_URL = process.env.SUPABASE_URL || 'https://edzryurrokvreosddqbz.supabase.co';
+const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
+const TG_BOT_TOKEN = process.env.TG_BOT_TOKEN;
+const TG_CHAT_ID = process.env.TG_CHAT_ID;
 
 function getKyivDate() {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Europe/Kyiv',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  }).format(new Date());
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Kyiv' });
 }
 
-async function sendMessage(chatId, text) {
-  const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+async function sendTelegramMessage(payload) {
+  const res = await fetch(`https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text
-    })
+    body: JSON.stringify(payload)
   });
-
   const data = await res.json();
   if (!data.ok) {
     throw new Error(`Telegram API error: ${JSON.stringify(data)}`);
   }
-}
-
-async function fetchJson(url, headers) {
-  const res = await fetch(url, { headers });
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Request failed (${res.status}) for ${url}: ${body}`);
-  }
-  return res.json();
+  return data;
 }
 
 async function main() {
-  if (!SUPABASE_URL || !SUPABASE_KEY || !BOT_TOKEN || !CHAT_ID) {
-    throw new Error(
-      'Missing secrets. Required: SUPABASE_URL, SUPABASE_SERVICE_KEY, TG_BOT_TOKEN, TG_CHAT_ID'
-    );
+  if (!SUPABASE_SERVICE_KEY || !TG_BOT_TOKEN) {
+    throw new Error('Missing required env vars: SUPABASE_SERVICE_KEY or TG_BOT_TOKEN');
   }
 
-  const headers = {
-    apikey: SUPABASE_KEY,
-    Authorization: `Bearer ${SUPABASE_KEY}`,
+  const sbHeaders = {
+    apikey: SUPABASE_SERVICE_KEY,
+    Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`,
     'Content-Type': 'application/json'
   };
 
   const today = getKyivDate();
 
-  const [rentals, clients, scooters] = await Promise.all([
-    fetchJson(`${SUPABASE_URL}/rest/v1/rentals?select=*`, headers),
-    fetchJson(`${SUPABASE_URL}/rest/v1/clients?select=*`, headers),
-    fetchJson(`${SUPABASE_URL}/rest/v1/scooters?select=*`, headers)
-  ]);
-
-  const dueToday = rentals.filter((r) => {
-    const active = !r.status || r.status === 'active';
-    return active && r.next_payment_date === today;
+  const query = new URLSearchParams({
+    select: '*,clients(name,phone,tg_chat_id),scooters(code,model)',
+    next_payment_date: `eq.${today}`
   });
 
-  console.log(`Date (Kyiv): ${today}. Due today: ${dueToday.length}`);
+  const rRes = await fetch(`${SUPABASE_URL}/rest/v1/rentals?${query.toString()}`, {
+    headers: sbHeaders
+  });
 
-  if (dueToday.length === 0) {
-    console.log('No payments due today.');
-    return;
+  if (!rRes.ok) {
+    const errText = await rRes.text();
+    throw new Error(`Supabase fetch error (${rRes.status}): ${errText}`);
   }
 
-  const lines = dueToday.map((r) => {
-    const client = clients.find((c) => c.id === r.client_id);
-    const scooter = scooters.find((s) => s.id === r.scooter_id);
-
-    const clientName = client?.name || 'Клієнт';
-    const scooterInfo = scooter
-      ? `${scooter.code || ''} ${scooter.model || ''}`.trim()
-      : 'Скутер';
-    const amount = Number(r.amount || 0);
-
-    return `• ${clientName} — ${scooterInfo} — ${amount} грн`;
+  const rentals = await rRes.json();
+  const candidates = rentals.filter((r) => {
+    const isActive = !r.status || r.status === 'active';
+    const alreadySentToday = r.reminder_sent_date === today;
+    return isActive && !alreadySentToday;
   });
 
-  const message = `Оплати на сьогодні (${today}):\n` + lines.join('\n');
-  await sendMessage(CHAT_ID, message);
+  console.log(`Kyiv date: ${today}. Rentals due today: ${rentals.length}, to notify: ${candidates.length}`);
 
-  console.log('Notification sent successfully.');
+  for (const rental of candidates) {
+    const client = rental.clients;
+    const scooterCode = rental.scooters?.code || '—';
+
+    if (!client?.tg_chat_id) {
+      console.log(`Rental ${rental.id}: client has no tg_chat_id, skipping client message.`);
+      continue;
+    }
+
+    // 1. Надсилаємо нагадування клієнту
+    await sendTelegramMessage({
+      chat_id: client.tg_chat_id,
+      text: `👋 Привіт, ${client.name}!\n\nНагадуємо про оплату оренди скутера <b>${scooterCode}</b> (до ${rental.next_payment_date}).\n💰 Сума до сплати: <b>${rental.amount} ₴</b>\n\nПісля оплати просто надішліть сюди скріншот квитанції.`,
+      parse_mode: 'HTML'
+    });
+
+    // 2. Надсилаємо картку адміну з кнопкою підтвердження оплати
+    let adminMsgId = null;
+    if (TG_CHAT_ID) {
+      const adminData = await sendTelegramMessage({
+        chat_id: TG_CHAT_ID,
+        text: `📢 <b>Автонагадування надіслано</b>\n\n👤 Клієнт: ${client.name}\n🛴 Скутер: ${scooterCode}\n💰 Сума: <b>${rental.amount} ₴</b> (до ${rental.next_payment_date})\n\nСтатус: 🔴 <b>Не оплачено</b>`,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: [[
+            { text: '✅ Підтвердити оплату (+7 дн)', callback_data: `confirm_${rental.id}` }
+          ]]
+        }
+      });
+      adminMsgId = adminData?.result?.message_id || null;
+    }
+
+    // 3. Оновлюємо дату відправки та ID повідомлення адміна
+    const patchRes = await fetch(`${SUPABASE_URL}/rest/v1/rentals?id=eq.${rental.id}`, {
+      method: 'PATCH',
+      headers: sbHeaders,
+      body: JSON.stringify({
+        reminder_sent_date: today,
+        admin_msg_id: adminMsgId
+      })
+    });
+
+    if (!patchRes.ok) {
+      const patchErr = await patchRes.text();
+      console.error(`Failed to patch rental ${rental.id}: ${patchRes.status} ${patchErr}`);
+    } else {
+      console.log(`Notified client ${client.name} for rental ${rental.id}.`);
+    }
+  }
+
+  console.log('Done.');
 }
 
 main().catch((err) => {
