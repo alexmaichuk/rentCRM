@@ -2,8 +2,8 @@ name: Telegram Payment Reminders
 
 on:
   schedule:
-    - cron: '0 7 * * *'   # 09:00 за Києвом (зимовий час UTC+2)
-    - cron: '0 11 * * *'  # 13:00 за Києвом (зимовий час UTC+2)
+    - cron: '0 7 * * *'   # 09:00 за Києвом (зимовий час)
+    - cron: '0 11 * * *'  # 13:00 за Києвом (зимовий час)
   workflow_dispatch:
 
 jobs:
